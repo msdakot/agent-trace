@@ -67,6 +67,7 @@ from .global_scope import (
     note_project_event,
     user_scope_skip_reason,
 )
+from .inert import inert
 from .models import (
     MAX_EVENT_DEPTH,
     EventType,
@@ -1300,6 +1301,9 @@ def handle_session_end(input_data: dict, provider: str = "claude") -> None:
                 data=event_data,
             ),
         )
+        _seal_session(
+            store, session_id, "session_end", input_data, ended_at=usable_time(meta.ended_at),
+        )
         _write_session_meta(store, meta)
         properties = {
             "provider": provider,
@@ -1313,6 +1317,29 @@ def handle_session_end(input_data: dict, provider: str = "claude") -> None:
     _clear_active_session(provider=provider)
     _clear_pending_calls(store, session_id, provider=provider)
     _clear_run_start(session_id)
+
+
+def _seal_session(
+    store: TraceStore,
+    session_id: str,
+    reason: str,
+    input_data: dict,
+    *,
+    ended_at: float | None = None,
+) -> None:
+    """Anchor the session's chain head outside the store, when the user turned that on."""
+    if _get_remote_endpoint():
+        # The events went to a collector; this store holds no chain.
+        return
+    try:
+        # Imported here: only the end of a turn or session needs it.
+        from .seal import seal_session
+
+        seal_session(
+            store, session_id, reason, cwd=_payload_cwd(input_data), ended_at=ended_at,
+        )
+    except Exception as exc:
+        sys.stderr.write(f"agent-strace: session not sealed: {inert(str(exc))}\n")
 
 
 def _codex_review_only(provider: str, input_data: dict) -> bool:
@@ -1519,6 +1546,7 @@ def handle_stop(input_data: dict, provider: str = "claude") -> None:
             data=event_data,
         ),
     )
+    _seal_session(store, session_id, "stop", input_data)
 
 
 # Counters copied from a model request's ``token_usage`` to the event's top

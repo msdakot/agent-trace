@@ -1283,6 +1283,10 @@ class TraceStore:
             if tagged_lines else ""
         )
 
+        # Imported here: only a tag needs it.
+        from .seal import reseal_tagged_session
+
+        reseal_tagged_session(self.base_dir, session_id, raw_lines, tagged_lines)
         _write_atomic(path, tagged_text)
         record["phase"] = "events_replaced"
         record["new_terminal_hash"] = new_terminal_hash
@@ -2525,6 +2529,9 @@ class TraceStore:
             _write_atomic(path, raw_text)
             if meta_path.read_bytes().decode("utf-8") != original_meta_text:
                 _write_atomic(meta_path, original_meta_text)
+            from .seal import undo_tag_seal
+
+            undo_tag_seal(self.base_dir, session_id, raw_lines)
             journal_path.unlink(missing_ok=True)
             _fsync_directory(journal_path.parent)
             raise

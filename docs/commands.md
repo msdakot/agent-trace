@@ -3002,7 +3002,7 @@ still removes such a line by its `annotation_id`.
 ### `validate`
 ```
 agent-strace validate [TARGET] [--format text|json] [--allow-active]
-                       [--replay-baseline FILE]
+                       [--replay-baseline FILE] [--require-anchor]
 agent-strace validate --corpus [--format text|json]
 ```
 Validate a session ID, session prefix, or session directory against the public
@@ -3018,7 +3018,13 @@ system links such as `/tmp` on macOS. Other symlinks on it are refused; see
 | `--format text\|json` | Human-readable result or the versioned validation report |
 | `--allow-active` | Treat requests in the open span as in flight; requests followed by a recorded session end still require outcomes |
 | `--replay-baseline FILE` | Compare tool-call behavior with an existing regression fixture; symbolic links are rejected, and a symlink in a parent directory must be [root-owned](#symlinked-parent-directories) |
+| `--require-anchor` | Fail unless the session matches its [seals](setup.md#seal-sessions-outside-the-repository) and they cover every event. With `--allow-active`, events after the last seal are allowed |
 | `--corpus` | Validate all packaged [Agent Evidence Corpus](agent-evidence-corpus.md) cases and exact expected labels |
+
+`validate` compares a session with its
+[seals](setup.md#seal-sessions-outside-the-repository) when there are any. A
+session that does not match them is `invalid`, with or without
+`--require-anchor`. See [Anchor states](trace-schema.md#anchor-states).
 
 The validator distinguishes missing usage from explicit zero usage. It accepts
 legacy records that omit event `session_id` and hash links, but it does not
@@ -4992,7 +4998,9 @@ A missing link means an edit to the event before it can't be detected, so
 The chain is not keyed or anchored. It can't detect events deleted from the
 end, or an edit followed by a rebuild of every later hash. To catch those, keep
 `root_hash` and `total_events` from `verify --format json` somewhere the agent
-can't write, and compare them later.
+can't write, and compare them later. Or
+[seal sessions outside the repository](setup.md#seal-sessions-outside-the-repository)
+and check them with `validate`; `verify` does not read seals.
 
 `--from-export FILE` checks an EU AI Act package. See
 [EU AI Act export package](#eu-ai-act-export-package).

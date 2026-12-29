@@ -40,6 +40,15 @@ from .freeze import RegressionFixture, compare_fixtures, extract_steps
 from .health import declared_capture
 from .inert import inert
 from .models import EventType, SessionMeta, TraceEvent
+from .seal import (
+    EXTENDED,
+    NOT_CHECKED,
+    REWRITTEN,
+    TRUNCATED,
+    UNANCHORED,
+    AnchorResult,
+    load_session_seals,
+)
 from .store import AmbiguousSessionPrefixError, validate_workspace_id
 
 
@@ -122,6 +131,7 @@ class TraceValidationReport:
     evidence_health: dict[str, Any]
     summary: dict[str, Any]
     replay: dict[str, Any] | None = None
+    anchor: AnchorResult = AnchorResult(NOT_CHECKED)
     schema: str = VALIDATION_SCHEMA
     schema_version: str = TRACE_SCHEMA_VERSION
 
@@ -147,6 +157,8 @@ class TraceValidationReport:
             "evidence_health": self.evidence_health,
             "summary": self.summary,
         }
+        if self.anchor.state != NOT_CHECKED:
+            payload["anchor"] = self.anchor.to_dict()
         if self.replay is not None:
             payload["replay"] = self.replay
         return payload
@@ -636,14 +648,50 @@ def _base_invalid_report(
     )
 
 
+def _anchor_findings(
+    anchor: AnchorResult, *, require_anchor: bool, allow_active: bool,
+) -> list[ValidationFinding]:
+    """Report a session that does not match its seals, or has none when one is required."""
+    if anchor.state == REWRITTEN:
+        return [ValidationFinding(
+            "anchor_rewritten", "error", "events differ from the ones that were sealed",
+        )]
+    if anchor.state == TRUNCATED:
+        return [ValidationFinding(
+            "anchor_truncated", "error", "the trace holds fewer events than were sealed",
+        )]
+    if not require_anchor:
+        return []
+    if anchor.state == UNANCHORED:
+        return [ValidationFinding(
+            "anchor_missing", "error", anchor.reason or "no seal was found for this session",
+        )]
+    if anchor.state == EXTENDED and not allow_active:
+        return [ValidationFinding(
+            "anchor_extended", "error",
+            f"events after the first {anchor.sealed_events} are not sealed",
+        )]
+    return []
+
+
 def validate_trace_directory(
     path: str | Path,
     *,
     allow_active: bool = False,
     replay_baseline: str | Path | None = None,
+    use_anchors: bool = False,
+    require_anchor: bool = False,
 ) -> TraceValidationReport:
-    """Validate one trace directory without rewriting it."""
+    """Validate one trace directory without rewriting it.
+
+    With *use_anchors*, the session is also compared with its seals in the
+    user's anchor file. *require_anchor* makes a session that is not fully
+    sealed invalid, and implies *use_anchors*.
+    """
     root = Path(path).absolute()
+    seals = None
+    if use_anchors or require_anchor:
+        seals = load_session_seals(root.parent, root.name)
     try:
         meta_raw, events_raw = _read_trace_files(root)
     except (AssignmentError, OSError, ValueError) as exc:
@@ -699,6 +747,17 @@ def validate_trace_directory(
             )
         )
 
+    anchor = AnchorResult(NOT_CHECKED)
+    if seals is not None:
+        anchor = seals.compare(
+            root.parent,
+            [line for line in events_raw.splitlines() if line.strip()],
+            chain.broken_at,
+        )
+        findings.extend(_anchor_findings(
+            anchor, require_anchor=require_anchor, allow_active=allow_active,
+        ))
+
     declared = declared_capture(meta, events)
     health = assess_evidence_health(
         events,
@@ -725,6 +784,8 @@ def validate_trace_directory(
     labels.add("legacy" if chain_state == "legacy" else "current")
     labels.add(f"hash_chain_{chain_state}")
     labels.update(replay_labels)
+    if anchor.state not in (NOT_CHECKED, UNANCHORED):
+        labels.add(f"anchor_{anchor.state}")
 
     reason_codes = {reason.code for reason in health.reasons}
     complete = (
@@ -760,7 +821,7 @@ def validate_trace_directory(
     labels.update(reason_codes.intersection(_DECLARED_LIMITATION_CODES))
     if "duplicate_tool_outcome" in reason_codes or "duplicate_llm_outcome" in reason_codes:
         labels.add("duplicate_outcomes")
-    if chain_state == "broken" or chain.broken:
+    if chain_state == "broken" or chain.broken or anchor.state in (REWRITTEN, TRUNCATED):
         labels.add("tampered")
     if summary["state"] == "contradictory":
         labels.add("summary_contradiction")
@@ -791,6 +852,7 @@ def validate_trace_directory(
         evidence_health=health.to_dict(),
         summary=summary,
         replay=replay,
+        anchor=anchor,
     )
 
 
@@ -854,6 +916,11 @@ def format_validation_text(
     out.write(f"Session: {report.session_id}\n")
     out.write(f"Schema: {report.schema_version}\n")
     out.write(f"Hash chain: {report.hash_chain['state']}\n")
+    if report.anchor.seals:
+        out.write(
+            f"Anchor: {report.anchor.state} "
+            f"({report.anchor.sealed_events} of {report.hash_chain['event_count']} events match a seal)\n"
+        )
     out.write(f"Labels: {', '.join(report.labels)}\n")
     out.write(f"Findings: {len(report.findings)}\n")
     for finding in report.findings:
@@ -949,6 +1016,8 @@ def cmd_validate(args: argparse.Namespace) -> int:
         target,
         allow_active=getattr(args, "allow_active", False),
         replay_baseline=getattr(args, "replay_baseline", None),
+        use_anchors=True,
+        require_anchor=getattr(args, "require_anchor", False),
     )
     if getattr(args, "format", "text") == "json":
         sys.stdout.write(json.dumps(report.to_dict(), indent=2) + "\n")

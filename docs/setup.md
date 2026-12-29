@@ -201,6 +201,40 @@ If the settings file cannot be read or is not valid, global hooks record nothing
 
 `--scope user` makes a global command differ from every other agent-strace hook, so an agent that loads a global hook and another copy for itself, such as a plugin installed later or managed hooks, runs both. When a global hook sees an event that a hook without `--scope user` recorded in the same store in the last 5 seconds, it drops its own copy. It matches on the provider, session ID, hook event and the tool call ID, or else the turn ID, tool name and a hash of the prompt or tool input. The store keeps only these hashes and their times, in `.recent-hook-events.json`. Agents start both copies at once, so when a hook without `--scope user` for the same agent has recorded in that store in the last hour, a global hook waits up to half a second for it. A global hook on its own never drops an event, so two identical commands in one turn are both recorded, and two hooks without `--scope user` are never deduplicated. The first events in a new trace store can still be recorded twice, and the Grok Build desktop app's Claude Code and Cursor copies record under different provider names, so they are not matched. Keep one copy to be sure.
 
+### Seal sessions outside the repository
+
+The [hash chain](trace-schema.md#hash-chain-states) catches an edit to a stored session, but not an edit followed by a rebuild of every later hash, or events deleted from the end. The trace store is in the repository, where the agent can write. A seal records the end of the chain somewhere else, and [`validate`](commands.md#validate) compares the session with it. Sealing is off by default. To turn it on, add this to `$XDG_CONFIG_HOME/agent-trace/settings.json` or `~/.config/agent-trace/settings.json`:
+
+```json
+{
+  "anchor": { "enabled": true }
+}
+```
+
+The setting applies to every hook that records to a local trace store, however it was installed. At each `Stop` and at the session end, the hook appends one line to `$XDG_STATE_HOME/agent-strace/anchors.ndjson` or `~/.local/state/agent-strace/anchors.ndjson`:
+
+| Field | Value |
+|---|---|
+| `schema` | `agent-strace-seal/v1` |
+| `session_id` | The session |
+| `root_hash`, `total_events` | SHA-256 of the last event line, and the number of events up to it |
+| `sealed_at` | When the seal was written, in Unix seconds |
+| `reason` | `stop`, `session_end` or `tenant_tag` |
+| `ended_at` | When the session ended. Only with `session_end` |
+| `store` | SHA-256 of the trace store's path, since one session ID can be in two stores |
+| `repo` | `host/owner/repo` of `origin`, or `path-sha256:` and a hash of the repository's path. Left out outside git |
+| `head` | The `HEAD` commit. Left out when there is none |
+| `replaces_root_hash` | The `root_hash` before a tenant tag. Only with `tenant_tag` |
+
+A seal holds no prompts, tool output or file names. It stays on the machine, and deleting a session does not delete its seals.
+
+- agent-strace does not use the settings file or the anchor file when it is inside the repository or the trace store, also through a link. The hook says so on stderr and writes no seal, and `validate` reads none.
+- A session whose chain is already broken is not sealed.
+- Assigning a tenant rewrites every event line. If the session matched its seals until then, the tag writes a new seal that replaces them. If it did not match, the tag writes none, and the mismatch stays visible.
+- Sessions sent to a collector with `AGENT_STRACE_ENDPOINT`, imports, and sessions recorded by the MCP proxy or an SDK are not sealed.
+
+**What a seal does not prove.** An edit made before the first seal that covers it, within the same turn, is not detected. The agent runs as your OS user, so without a sandbox it can also write or delete the anchor file. Use `validate --require-anchor` to fail when the seals are gone, and copy the anchor file to a place the agent can't reach if you need stronger evidence.
+
 ### Code state around checks
 
 A recorded test run shows that the tests passed, not which code they ran on. `--code-state` records that too, and `review` then [compares it with the code under review](review.md#check-which-code-the-tests-ran-on). It is off by default.

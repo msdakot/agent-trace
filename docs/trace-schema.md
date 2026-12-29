@@ -26,7 +26,7 @@ The schema version is carried by the schema URI and validation report. It is not
 ## Independent validator
 
 ```bash
-agent-strace validate [TARGET] [--format text|json]
+agent-strace validate [TARGET] [--format text|json] [--require-anchor]
 agent-strace validate --corpus [--format text|json]
 ```
 
@@ -72,6 +72,24 @@ only `unanchored`. `verify` also reports `missing` for a session with no
 JSON key order and whitespace affect line hashes. A producer that intentionally reserializes events must rebuild the chain as one explicit storage operation. The validator never does this.
 
 A line hash covers the line's bytes without its line ending. agent-strace writes `\n` line endings on every OS. Older versions wrote `\r\n` on Windows; those files still verify, and new events appended to them end in `\n`.
+
+### Anchor states
+
+The report's `anchor` object compares the session with its [seals](setup.md#seal-sessions-outside-the-repository). It does not change `hash_chain`, whose states mean the same with or without seals.
+
+| State | Meaning | Finding |
+|---|---|---|
+| `anchored` | Every seal matches, and the last one covers the last event | |
+| `extended` | Every seal matches, and events follow the last sealed one, as in a session that is running or was resumed | `anchor_extended` with `--require-anchor` and no `--allow-active` |
+| `truncated` | The session holds fewer events than were sealed | `anchor_truncated` |
+| `rewritten` | An event at or before a sealed position is not the one that was sealed | `anchor_rewritten` |
+| `unanchored` | No seal was found. `reason` says why when the anchor file could not be used | `anchor_missing` with `--require-anchor` |
+
+The report has no `anchor` object when the records are not valid enough to compare, or for a corpus case.
+
+Every finding in the table is an `error`. Each seal is checked at its own position, so an edit between two seals shows even when the last seal matches. `seals` is the number of seals read, `sealed_events` the number of events covered by the last seal that matches, and `sealed_at` when that seal was written. A seal covers `events.ndjson`, not `meta.json`.
+
+A store that was moved or copied is compared with the seals written under its old path. The labels `anchor_anchored`, `anchor_extended`, `anchor_truncated` and `anchor_rewritten` name the state, and the last two also add `tampered`.
 
 ## Status and labels
 

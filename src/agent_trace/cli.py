@@ -3521,6 +3521,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="treat missing terminal outcomes as in-flight rather than incomplete",
     )
     p_validate.add_argument(
+        "--require-anchor",
+        action="store_true",
+        help="fail unless seals outside the repository cover every event "
+             "(with --allow-active, events after the last seal are allowed)",
+    )
+    p_validate.add_argument(
         "--replay-baseline",
         metavar="FILE",
         help="compare tool-call behavior with an existing regression fixture",
